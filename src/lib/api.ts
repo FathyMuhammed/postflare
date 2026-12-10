@@ -311,6 +311,7 @@ export const api = {
     /** Move many accounts at once (one request); `groupId: null` ungroups them. */
     moveToGroup: (accountIds: string[], groupId: string | null) =>
       request<{ ok: true; updated: number; groupId: string | null }>("POST", "/accounts/group", { accountIds, groupId }),
+    move: (id: string, workspaceId: string) => request<{ ok: true; workspaceId: string }>("POST", `/accounts/${id}/move`, { workspaceId }),
     remove: (id: string) => request<{ ok: true }>("DELETE", `/accounts/${id}`),
     refresh: (id: string) => request<AccountDTO>("POST", `/accounts/${id}/refresh`),
     composerInfo: (id: string) => get<Record<string, unknown>>(`/accounts/${id}/composer-info`),

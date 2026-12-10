@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { forbidInDemoWorkspace, requirePermission, wsId, type AppEnv } from "../lib/auth";
+import { forbidInDemoWorkspace, requirePermission, workspaceAccess, wsId, type AppEnv } from "../lib/auth";
 import {
   AccountElsewhereError,
   accountDto,
@@ -11,7 +11,7 @@ import {
   saveConnectedAccounts,
   type AccountRow,
 } from "../lib/accounts";
-import { PlanLimitError, enforce } from "../billing/entitlements";
+import { PlanLimitError, enforce, enforceWorkspace } from "../billing/entitlements";
 import { pkceChallenge } from "../lib/crypto";
 import { connectBlocked } from "../lib/settings";
 import { demoOptions } from "../lib/demo";
@@ -53,6 +53,40 @@ accountRoutes.patch("/accounts/:id", requirePermission("accounts.manage"), async
     .run();
   const row = await findAccount(c.env, ws, c.req.param("id"));
   return row ? c.json(accountDto(row)) : c.json({ error: "Not found" }, 404);
+});
+
+accountRoutes.post("/accounts/:id/move", requirePermission("accounts.manage"), forbidInDemoWorkspace("Moving accounts"), async (c) => {
+  const body = (await c.req.json<{ workspaceId?: unknown }>().catch(() => null)) ?? {};
+  const targetId = typeof body.workspaceId === "string" ? body.workspaceId : "";
+  const from = wsId(c);
+  if (!targetId) return c.json({ error: "workspaceId is required" }, 400);
+  if (targetId === from) return c.json({ error: "The account is already in this workspace" }, 400);
+  const row = await findAccount(c.env, from, c.req.param("id"));
+  if (!row) return c.json({ error: "Not found" }, 404);
+  const target = await workspaceAccess(c.env.DB, c.var.user.id, c.var.instancePermissions, targetId);
+  if (!target || !target.permissions.includes("accounts.manage")) return c.json({ error: "You can't manage accounts in that workspace" }, 403);
+  if (target.demo) return c.json({ error: "Accounts can't be moved to the demo workspace" }, 403);
+  const provider = getProvider(row.provider);
+  if (provider) {
+    const blocked = await connectBlocked(c.env.DB, provider, target.allowedProviders);
+    if (blocked) return c.json({ error: blocked }, 403);
+  }
+  const pending = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM posts WHERE account_id = ? AND status IN ('scheduled', 'publishing', 'needs_check')")
+    .bind(row.id)
+    .first<{ n: number }>();
+  if (pending?.n) {
+    return c.json({ error: `${pending.n} post${pending.n > 1 ? "s are" : " is"} still scheduled or publishing on this account. Publish, cancel or delete ${pending.n > 1 ? "them" : "it"} first, then move the account.` }, 409);
+  }
+  // A disabled account doesn't count against the plan, so only active ones are checked in the target workspace.
+  if (row.status !== "disabled") await enforceWorkspace(c.env.DB, target.id, target.billing, { accounts: 1 }, c.req.url);
+  const t = now();
+  await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE accounts SET workspace_id = ?, group_id = NULL, updated_at = ? WHERE id = ? AND workspace_id = ?").bind(target.id, t, row.id, from),
+    c.env.DB.prepare("UPDATE posts SET workspace_id = ?, app_id = NULL, playbook_id = NULL, playbook_version = NULL WHERE account_id = ?").bind(target.id, row.id),
+    c.env.DB.prepare("DELETE FROM campaign_links WHERE account_id = ? AND kind = 'bio'").bind(row.id),
+    c.env.DB.prepare("UPDATE campaign_links SET workspace_id = ? WHERE account_id = ? OR post_id IN (SELECT id FROM posts WHERE account_id = ?)").bind(target.id, row.id, row.id),
+  ]);
+  return c.json({ ok: true, workspaceId: target.id });
 });
 
 accountRoutes.delete("/accounts/:id", requirePermission("accounts.manage"), async (c) => {

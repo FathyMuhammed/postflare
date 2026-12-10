@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useSearchParams } from "react-router";
 import {
   AlertTriangle,
+  ArrowRightLeft,
   BarChart3,
   ChevronRight,
   ChevronsDownUp,
@@ -35,7 +36,7 @@ import { ProviderStatusBadge } from "../components/ProviderStatusBadge";
 import { Button, IconButton } from "../components/ui/Button";
 import { useConfirm } from "../components/ui/Confirm";
 import { Checkbox, Input } from "../components/ui/Form";
-import { Menu } from "../components/ui/Menu";
+import { Menu, MenuItem, MenuLabel } from "../components/ui/Menu";
 import { Badge, Card, EmptyState, PageHeader, Skeleton, Tabs } from "../components/ui/Misc";
 import { useToast } from "../components/ui/Toast";
 import { ACCOUNTS_VIEWS, buildSections, selectionState, type AccountSection, type AccountsView } from "../lib/accountGroups";
@@ -438,8 +439,9 @@ function AccountCard({
   const confirm = useConfirm();
   const composer = useComposer();
   const { tz } = useApp();
-  const { can } = useSession();
+  const { can, workspaces, workspace } = useSession();
   const canManage = can("accounts.manage");
+  const moveTargets = workspaces.filter((w) => w.id !== workspace?.id && !w.demo && w.permissions.includes("accounts.manage"));
   const [busy, setBusy] = useState<string | null>(null);
   const run = async (key: string, fn: () => Promise<unknown>, success: string) => {
     setBusy(key);
@@ -608,6 +610,39 @@ function AccountCard({
         >
           {(close) => <MoveToGroupItems close={close} current={a.groupId} onPick={(groupId) => void move([a.id], groupId, a.name)} onNew={onNewGroup} />}
         </Menu>
+        {moveTargets.length > 0 && (
+          <Menu
+            trigger={(props) => (
+              <IconButton {...props} label="Move to another workspace…" size="sm" disabled={!!busy}>
+                <ArrowRightLeft className="size-4" />
+              </IconButton>
+            )}
+          >
+            {(close) => (
+              <>
+                <MenuLabel>Move to workspace</MenuLabel>
+                {moveTargets.map((w) => (
+                  <MenuItem
+                    key={w.id}
+                    onClick={async () => {
+                      close();
+                      if (
+                        await confirm({
+                          title: `Move ${a.name} to ${w.name}?`,
+                          message: "The account and its posts history move to that workspace and disappear from this one. Its group and bio links are reset. Scheduled posts must be published or cancelled first.",
+                          confirmLabel: "Move account",
+                        })
+                      )
+                        await run("move", () => api.accounts.move(a.id, w.id), `${a.name} moved to ${w.name}`).then(() => invalidate("posts"));
+                    }}
+                  >
+                    {w.name}
+                  </MenuItem>
+                ))}
+              </>
+            )}
+          </Menu>
+        )}
         <IconButton
           label="Check connection & refresh token"
           size="sm"
