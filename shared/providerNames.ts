@@ -36,6 +36,7 @@ export const PROVIDER_NAMES: Record<string, string> = {
   twitch: "Twitch",
   vk: "VK",
   webhook: "Webhook",
+  zernio: "Zernio",
   whop: "Whop",
   wordpress: "WordPress",
   x: "X (Twitter)",
